@@ -2,8 +2,8 @@ import { detectMockColumns, isMissingMockValue, parseMockSheet, SHEET9_HEADERS, 
 import { headerKey } from "./sheet-quality";
 
 const columns:MockField[]=["name","phone","email","course","month","callingDate","message","callingStatus","callingRemark","date","timeSlot","status","cancellationReason","feedback","cvReceived","score","emailSent"];
-// App-added columns are optional for backwards-compatible imports.
-const requiredColumns=columns.filter(field=>field!=="score"&&field!=="emailSent");
+// Partial templates are safe when they identify a row and include a contact header.
+// All missing optional fields are represented as empty cells and never overwrite stored values.
 const serialKeys=new Set(["sno","serialno","srno","slno","serialnumber","srnumber"]);
 export type ImportPreview={rows:string[][];duplicates:number;format:string};
 const clean=(v:string)=>v.replace(/&(?:nbsp|#160|#x20|#32);/gi," ").trim();
@@ -32,19 +32,18 @@ export function readDelimited(text:string,delimiter:string):string[][]{
 function mapping(row:string[]){
   const serial=row.map((v,i)=>serialKeys.has(key(v))?i:-1).filter(i=>i>=0);
   const recognized=detectMockColumns(row);
-  if(serial.length>1||requiredColumns.some(field=>recognized[field]===undefined))return null;
-  const indices=[serial[0]??-1,...columns.map(field=>recognized[field]??-1)];
+  if(serial.length!==1||(recognized.email===undefined&&recognized.phone===undefined)||Object.keys(recognized).length<2)return null;
+  const indices=[serial[0]!,...columns.map(field=>recognized[field]??-1)];
   const used=indices.filter(index=>index>=0);
   if(new Set(used).size!==used.length)return null;
   // Drop trailing optional columns absent from older exports.
-  while(indices.length>1&&indices[indices.length-1]===-1)indices.pop();
+  while(indices.length>16&&indices[indices.length-1]===-1)indices.pop();
   return indices;
 }
 export function validateMockImportRow(cells:string[],rowNumber:number){
   const label="Row "+rowNumber+": ";
   if(cells.length<16||cells.length>SHEET9_HEADERS.length)throw new Error(label+"expected 16 to 18 fields.");
-  const serial=(cells[0]??"").trim();
-  if(serial&&!isMissingMockValue(serial)&&!/^[1-9][0-9]{0,8}$/.test(serial))throw new Error(label+"S.No must be a positive whole number (1–999999999). Leave it blank or NA to assign the next free number.");
+  if(!isMissingMockValue(cells[0]??"")&&!/^[1-9][0-9]{0,8}$/.test(cells[0]??""))throw new Error(label+"S.No must be a positive whole number (1–999999999) or blank/NA for automatic allocation.");
   if(cells.slice(1,4).every(isMissingMockValue))throw new Error(label+"enter at least one name, phone or email.");
   const long=cells.findIndex(v=>v.length>2000);
   if(long>=0)throw new Error(label+SHEET9_HEADERS[long]+" exceeds 2,000 characters.");
@@ -73,7 +72,7 @@ export function prepareMockImport(input:string):ImportPreview{
       if(map){source=candidate;indices=map;headerIndex=i;format=delimiter==="\t"?"TSV":delimiter===";"?"Semicolon CSV":"CSV";break;}
     }catch(error){parseError=error;}
   }
-  if(!source||!indices)throw new Error("Could not recognize all Sheet9 headers. Download the template, copy the data under the matching headings, and save as CSV UTF-8."+(explicit&&parseError instanceof Error?" "+parseError.message:""));
+  if(!source||!indices)throw new Error("Could not recognize Sheet9 headers. Include S.No, Email or Phone, and at least one other recognized field. Download the template and save as CSV UTF-8."+(explicit&&parseError instanceof Error?" "+parseError.message:""));
   const rows:string[][]=[],seen=new Map<string,string>();let duplicates=0;
   for(let i=headerIndex+1;i<source.length;i++){
     const row=source[i]!;
@@ -85,10 +84,11 @@ export function prepareMockImport(input:string):ImportPreview{
     const cells=indices.map(j=>clean(row[j]??""));
     if(isMissingMockValue(cells[0]??""))cells[0]="";
     validateMockImportRow(cells,i+1);
-    const serial=cells[0]!,fingerprint=JSON.stringify(cells);
-    const seenKey=serial||"auto:"+fingerprint;
-    if(seen.has(seenKey)){if(seen.get(seenKey)!==fingerprint)throw new Error("Row "+(i+1)+": conflicting duplicate S.No "+serial+". Resolve it before importing.");duplicates++;continue;}
-    seen.set(seenKey,fingerprint);rows.push(cells);
+    const serial=cells[0]!;
+    if(isMissingMockValue(serial))cells[0]="";
+    const fingerprint=JSON.stringify(cells),key=cells[0]?"serial:"+cells[0]:"missing:"+fingerprint;
+    if(seen.has(key)){if(seen.get(key)!==fingerprint)throw new Error("Row "+(i+1)+": conflicting duplicate S.No "+serial+". Resolve it before importing.");duplicates++;continue;}
+    seen.set(key,fingerprint);rows.push(cells);
     if(rows.length>5000)throw new Error("Import at most 5,000 unique records per file.");
   }
   if(!rows.length)throw new Error("The file contains headers but no candidate records.");

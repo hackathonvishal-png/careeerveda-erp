@@ -7,6 +7,8 @@ const db = vi.hoisted(() => ({
   findOne: vi.fn(),
   updateOne: vi.fn(),
   bulkWrite: vi.fn(),
+  lockUpdate: vi.fn(),
+  lockDelete: vi.fn(),
   find: vi.fn(),
   toArray: vi.fn(),
   logActivity: vi.fn(),
@@ -46,12 +48,15 @@ vi.mock("./auth", () => ({
 }));
 vi.mock("./mock-access", () => ({ mockSheetAccess: db.sheetAccess }));
 vi.mock("./mongo", () => ({
-  getCollection: async () => ({
-    findOne: db.findOne,
-    updateOne: db.updateOne,
-    bulkWrite: db.bulkWrite,
-    find: db.find,
-  }),
+  getCollection: async (name: string) =>
+    name === "crm_mock_import_locks"
+      ? { updateOne: db.lockUpdate, deleteOne: db.lockDelete }
+      : {
+          findOne: db.findOne,
+          updateOne: db.updateOne,
+          bulkWrite: db.bulkWrite,
+          find: db.find,
+        },
   parseObjectId: async (id: string) => id,
 }));
 vi.mock("./activity", () => ({ logActivity: db.logActivity }));
@@ -144,6 +149,7 @@ beforeEach(() => {
   db.find.mockReturnValue({
     sort: () => ({ limit: () => ({ toArray: db.toArray }) }),
     toArray: db.toArray,
+    limit: () => ({ toArray: db.toArray }),
   });
   db.logActivity.mockResolvedValue(undefined);
 });
@@ -309,18 +315,97 @@ describe("mock candidate MongoDB mutation handlers", () => {
 });
 
 describe("mock candidate imports and sharing handlers", () => {
-  it("imports a legacy record insert-only and pads it without overwriting existing records", async () => {
-    await expect(call(importMongoMockRows, admin, { rows: [cells()] })).resolves.toEqual({
+  it("imports a legacy row with a collision under a fresh serial and never overwrites the existing person", async () => {
+    const incoming = cells();
+    incoming[1] = "Different candidate";
+    incoming[2] = "9000000001";
+    incoming[3] = "different@example.test";
+    db.updateOne.mockResolvedValue({ upsertedCount: 1, matchedCount: 0 });
+    await expect(call(importMongoMockRows, admin, { rows: [incoming] })).resolves.toMatchObject({
       inserted: 1,
       existing: 0,
       updated: 0,
+      conflicts: 0,
+      outcomes: [{ sourceSerial: "8", recordSerial: "9", status: "inserted" }],
     });
-    const update = db.bulkWrite.mock.calls[0]?.[0][0].updateOne;
-    expect(update.filter).toEqual({ _id: "Sheet9:8" });
-    expect(update.upsert).toBe(true);
-    expect(update.update.$setOnInsert.cells).toHaveLength(18);
-    expect(update.update.$setOnInsert.serial).toBe("8");
-    expect(update.update.$set).toBeUndefined();
+    expect(db.updateOne).toHaveBeenCalledWith(
+      { _id: "Sheet9:9" },
+      {
+        $setOnInsert: expect.objectContaining({
+          serial: "9",
+          cells: expect.arrayContaining(["Different candidate"]),
+        }),
+      },
+      { upsert: true },
+    );
+    expect(db.lockDelete).toHaveBeenCalled();
+  });
+
+  it("allocates a valid record serial for a new contact with no source serial", async () => {
+    const incoming = cells();
+    incoming[0] = "NA";
+    incoming[1] = "Different candidate";
+    incoming[2] = "9000000001";
+    incoming[3] = "new@example.test";
+    db.updateOne.mockResolvedValue({ upsertedCount: 1, matchedCount: 0 });
+    await expect(call(importMongoMockRows, admin, { rows: [incoming] })).resolves.toMatchObject({
+      inserted: 1,
+      outcomes: [{ sourceSerial: "NA", recordSerial: "9", status: "inserted" }],
+    });
+    expect(db.updateOne).toHaveBeenCalledWith(
+      { _id: "Sheet9:9" },
+      { $setOnInsert: expect.objectContaining({ serial: "9", sourceSerial: "NA" }) },
+      { upsert: true },
+    );
+  });
+
+  it("matches the same contact even with another serial and fills only blank values with version protection", async () => {
+    const incoming = cells();
+    incoming[0] = "99";
+    incoming[14] = "New feedback";
+    incoming[15] = "Yes";
+    incoming[16] = "";
+    incoming[17] = "Yes";
+    await expect(call(importMongoMockRows, admin, { rows: [incoming] })).resolves.toMatchObject({
+      updated: 1,
+      inserted: 0,
+      outcomes: [{ sourceSerial: "99", recordSerial: "8", status: "updated" }],
+    });
+    expect(db.updateOne).toHaveBeenCalledWith(
+      { _id: "Sheet9:8", version: 1 },
+      {
+        $set: expect.objectContaining({ cells: expect.arrayContaining(["New feedback", "Yes"]) }),
+        $inc: { version: 1 },
+      },
+    );
+  });
+
+  it("preserves existing contact record on repeated import without writing", async () => {
+    await expect(call(importMongoMockRows, admin, { rows: [cells()] })).resolves.toMatchObject({
+      existing: 1,
+      inserted: 0,
+      updated: 0,
+    });
+    expect(db.updateOne).not.toHaveBeenCalled();
+  });
+
+  it("reports identity conflict instead of updating mismatched contact", async () => {
+    const incoming = cells();
+    incoming[2] = "9000000001";
+    await expect(call(importMongoMockRows, admin, { rows: [incoming] })).resolves.toMatchObject({
+      conflicts: 1,
+      inserted: 0,
+      updated: 0,
+    });
+    expect(db.updateOne).not.toHaveBeenCalled();
+  });
+
+  it("rejects concurrent imports while an active import holds the lock", async () => {
+    db.lockUpdate.mockRejectedValue({ code: 11000 });
+    await expect(call(importMongoMockRows, admin, { rows: [cells()] })).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(db.updateOne).not.toHaveBeenCalled();
   });
 
   it("assigns the next free serial when the sheet has no S.No", async () => {
@@ -356,7 +441,7 @@ describe("mock candidate imports and sharing handlers", () => {
     await expect(call(importMongoMockRows, hr, { rows: [cells()] })).rejects.toMatchObject({
       status: 403,
     });
-    expect(db.bulkWrite).not.toHaveBeenCalled();
+    expect(db.updateOne).not.toHaveBeenCalled();
   });
 
   it("serializes only permitted candidates and does not expose other recipients", async () => {

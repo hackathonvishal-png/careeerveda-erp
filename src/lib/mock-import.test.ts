@@ -51,3 +51,12 @@ describe("Sheet9 import",()=>{
   expect(batches.every(b=>b.length<=25)).toBe(true);
  });
 });
+
+it("accepts multiple missing source serials and deduplicates exact repeated rows",()=>{
+ const first=[...row];first[0]="NA";
+ const second=[...row];second[0]="";second[1]="Another student";second[2]="9000000001";
+ const result=prepareMockImport(csv([SHEET9_HEADERS,first,second,first]));
+ expect(result.rows).toHaveLength(2);
+ expect(result.rows.map(r=>r[0])).toEqual(["",""]);
+ expect(result.duplicates).toBe(1);
+});
