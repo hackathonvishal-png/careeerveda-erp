@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   list: vi.fn(),
   update: vi.fn(),
   updateField: vi.fn(),
+  ingest: vi.fn(),
 }));
 vi.mock("@/lib/backend/mock-mongo", () => ({
   listMongoMockRows: api.list,
@@ -17,7 +18,7 @@ vi.mock("@/lib/backend/mock-mongo", () => ({
   updateMongoMockRecord: api.update,
   updateMongoMockField: api.updateField,
   assignMongoMockCandidate: vi.fn(),
-  importMongoMockRows: vi.fn(),
+  importMongoMockRows: api.ingest,
 }));
 vi.mock("@/lib/backend/mock-access", () => ({
   listMockSheetRecipients: vi.fn(),
@@ -33,7 +34,7 @@ const employee: SessionUser = {
   navPermissions: { shared: true, candidates: true, sheets: false },
 };
 const clients: QueryClient[] = [];
-function mount(permission: "edit" | "view") {
+function mount(permission: "edit" | "view", adminMode = false) {
   const parsed = parseMockSheet("Sheet9", [
     [...SHEET9_HEADERS],
     [
@@ -86,8 +87,10 @@ function mount(permission: "edit" | "view") {
   clients.push(client);
   return render(
     <QueryClientProvider client={client}>
-      <SessionProvider value={employee}>
-        <AdminMockInterviews mode="shared" />
+      <SessionProvider
+        value={adminMode ? { ...employee, role: "admin", department: null } : employee}
+      >
+        <AdminMockInterviews mode={adminMode ? "candidates" : "shared"} />
       </SessionProvider>
     </QueryClientProvider>,
   );
@@ -182,4 +185,33 @@ describe("shared candidate editor", () => {
     expect(email).toHaveValue("Yes");
     expect(dialog.getByRole("button", { name: "Save all changes" })).toBeEnabled();
   });
+});
+
+it("shows a partial CSV preview and row-level import outcome with a reassigned serial", async () => {
+  mount("edit", true);
+  api.ingest.mockResolvedValue({
+    inserted: 1,
+    updated: 0,
+    existing: 0,
+    conflicts: 0,
+    outcomes: [
+      {
+        sourceSerial: "8",
+        recordSerial: "9",
+        status: "inserted",
+        reason: "Source serial already used; new record serial allocated.",
+        warnings: [],
+      },
+    ],
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Import records" }));
+  fireEvent.change(screen.getByLabelText("Paste spreadsheet data"), {
+    target: { value: "S.No,Name,Email id,Calling status\n8,New candidate,new@example.test,booked" },
+  });
+  expect(await screen.findByText(/Ready to import/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Import into MongoDB" }));
+  expect(await screen.findByText(/Import complete: 1 new records inserted/)).toBeInTheDocument();
+  expect(
+    screen.getByText("Source serial already used; new record serial allocated."),
+  ).toBeInTheDocument();
 });

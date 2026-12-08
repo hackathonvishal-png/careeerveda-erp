@@ -1,6 +1,6 @@
-import {readDelimited} from "./mock-import";
+import {readDelimited,prepareMockImport} from "./mock-import";
 import {headerKey,normalizeSheetText,normalizePhone} from "./sheet-quality";
-import {isMissingMockValue,normalizeIntakeMonth} from "./mock-sheet";
+import {isMissingMockValue,normalizeIntakeMonth,detectMockColumns} from "./mock-sheet";
 
 export const STUDENT_CSV_HEADERS=["Customer Name","Customer Email","Customer Phone","Course","Month"] as const;
 export const studentFields=["name","email","phone","course","month"] as const;
@@ -37,7 +37,7 @@ export function normalizeStudentEnrollment(input:StudentImportRow){
  if(!raw.name)dataQuality.push("missing_name");
  if(!raw.email)dataQuality.push("missing_email");else if(!emailKey)dataQuality.push("invalid_email_format");
  if(!raw.phone)dataQuality.push("missing_phone");else if(!phoneKey)dataQuality.push("phone_requires_review");
- if(!course)dataQuality.push("missing_course");if(!month)dataQuality.push("missing_month");
+ if(!course)dataQuality.push("missing_course");if(!month)dataQuality.push("missing_month");else if(!/^(January|February|March|April|May|June|July|August|September|October|November|December)$/.test(month))dataQuality.push("invalid_intake_month");
  // Compatibility with the earlier Mongosh enrollment import, including invalid raw emails.
  const identity=JSON.stringify([nameKey,normalizeSheetText(raw.email),phoneKey||normalizeSheetText(raw.phone),normalizeSheetText(course),normalizeSheetText(month)]);
  return {name:raw.name,email:emailKey,phone:raw.phone,course,month,nameKey,emailKey,phoneKey,sourceValues:{email:raw.email,course:raw.course,month:raw.month},dataQuality,identity};
@@ -61,14 +61,26 @@ export function prepareStudentImport(input:string){
    const map=mapping(rows[i]!);if(map){table=rows;indices=map;header=i;break;}
   }catch{/* Try the other delimiters. */}
  }
- if(!table||!indices)throw new Error("Expected five student columns: Customer Name, Customer Email, Customer Phone, Course, Month. Use the student CSV template, not the company or Sheet9 template.");
- const rows:StudentImportRow[]=[],seen=new Set<string>();let duplicates=0,flagged=0;
+ if(!table||!indices)throw new Error("Expected five student columns: Customer Name, Customer Email, Customer Phone, Course, Month. You can also upload a Sheet9 mock interview template; company applications require their own module.");
+ const sourceHeader=table[header]!;
+ const recognized=detectMockColumns(sourceHeader);
+ const isSheet9=sourceHeader.some(h=>["sno","serialno","srno","slno","serialnumber","srnumber"].includes(headerKey(h)))&&recognized.callingStatus!==undefined&&recognized.date!==undefined&&recognized.status!==undefined;
+ // Reuse the complete candidate parser when a real interview template is detected.
+ // It validates serials, detects duplicates, maps reordered headers and rejects unknown populated fields.
+ const interviewPreview=isSheet9?prepareMockImport(input):null;
+ if(interviewPreview){
+  table=[...interviewPreview.rows];
+  indices=[1,3,2,4,5];
+  header=-1;
+ }
+
+ const rows:StudentImportRow[]=[],seen=new Set<string>();let duplicates=interviewPreview?.duplicates??0,flagged=0;
  for(let i=header+1;i<table.length;i++){
   const row=table[i]!;
   if(!row.some(v=>cleanStudentValue(v)))continue;
-  const next=mapping(row);if(next){indices=next;continue;}
+  const next=interviewPreview?null:mapping(row);if(next){indices=next;continue;}
   const allowed=new Set(indices);
-  if(row.some((v,j)=>!allowed.has(j)&&cleanStudentValue(v)))throw new Error("Row "+(i+1)+": unexpected populated column.");
+  if(!interviewPreview&&row.some((v,j)=>!allowed.has(j)&&cleanStudentValue(v)))throw new Error("Row "+(i+1)+": unexpected populated column.");
   const record=Object.fromEntries(studentFields.map((k,j)=>[k,cleanStudentValue(row[indices![j]!]??"")])) as StudentImportRow;
   let normalized:ReturnType<typeof normalizeStudentEnrollment>;
   try{normalized=normalizeStudentEnrollment(record);}catch(e){throw new Error("Row "+(i+1)+": "+(e instanceof Error?e.message:"Invalid student"));}
@@ -78,5 +90,5 @@ export function prepareStudentImport(input:string){
   if(rows.length>5000)throw new Error("Import at most 5,000 enrollments per file.");
  }
  if(!rows.length)throw new Error("No student records found.");
- return {rows,duplicates,flagged};
+ return {rows,duplicates,flagged,template:interviewPreview?"sheet9" as const:"student" as const,interviewRows:interviewPreview?.rows??[]};
 }

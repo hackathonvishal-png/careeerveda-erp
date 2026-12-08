@@ -69,7 +69,7 @@ function stateOf(status:string, calling:string, date:string) {
 export const SHEET9_HEADERS = ["S.No","Name","Phn no","Email id","Course","Month","Calling date","Message","Calling status","Calling remark","Booked Date","Time slot","Interview status","Pending/cancellation reason","Feedback","CV received","Rating","Email sent"] as const;
 export const MOCK_CALLING_STATUS_OPTIONS=["booked","1st attempt dnp","2nd attempt dnp","3rd attempt dnp","not interested","pending","closed"] as const;
 export function normalizeMockCallingStatus(value:string):string {
-  return normalizeSheetText(value).replace(/\battemp\b/g,"attempt");
+  return normalizeSheetText(value).replace(/\battemp\b/g,"attempt").replace(/^(1|2|3)\s+attempt dnp$/,(_,n:string)=>n+({1:"st",2:"nd",3:"rd"}[n as "1"|"2"|"3"])+" attempt dnp");
 }
 export function validMockCallingStatus(value:string):boolean {
   return MOCK_CALLING_STATUS_OPTIONS.some(option=>option===normalizeMockCallingStatus(value));
