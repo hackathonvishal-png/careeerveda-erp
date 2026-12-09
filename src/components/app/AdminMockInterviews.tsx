@@ -62,14 +62,15 @@ export function AdminMockInterviews({mode="interviews"}:{mode?:"interviews"|"can
     if(!assignment)throw new Error("Select a candidate");
     return assignMongoMockCandidate({data:{recordId:assignment.recordId,version:assignment.version,recipients:selectedRecipients.map(userId=>({userId,permission:recipientPermissions[userId]??"view"})),message:assignmentMessage}});
   },onSuccess:async()=>{setAssignment(null);await qc.invalidateQueries({queryKey:["admin-mock-interviews"]});}});
-  const explicitEditor=(r:StoredRecord)=>r.assignments.some(a=>a.userId===profile.id&&a.department===profile.department&&a.permission==="edit");
+  const explicitEditor=(r:StoredRecord)=>r.recordAccess==="admin"||r.recordAccess==="edit"||r.assignments.some(a=>a.userId===profile.id&&a.permission==="edit");
   function fieldAllowed(r:StoredRecord,field:MockField,status=r.status){
     if(r.recordAccess!=="admin"&&r.recordAccess!=="edit")return false;
-    if(!canEditMockField(profile,r.assignments,field))return false;
+    if(!canEditMockField(profile,r.assignments,field,r.recordAccess))return false;
     if(profile.role==="admin")return true;
+    // Whole-sheet/per-row explicit editor can edit all allowed fields.
+    if(r.recordAccess==="edit"||r.assignments.some(a=>a.userId===profile.id&&a.permission==="edit"))return true;
     if(!["status","cancellationReason","feedback","cvReceived"].includes(field))return true;
-    if(!r.assignments.some(a=>a.userId===profile.id&&a.department===profile.department))return false;
-    if(explicitEditor(r))return true;
+    if(!r.assignments.some(a=>a.userId===profile.id))return false;
     if(field==="status")return profile.department==="HR"||profile.department==="Backend";
     if(field==="cancellationReason")return /^cancelled$|^canceled$/i.test(status)?profile.department==="Backend":/^pending$/i.test(status)&&profile.department==="HR";
     return profile.department==="HR";

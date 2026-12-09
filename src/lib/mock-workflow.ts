@@ -7,15 +7,20 @@ type Actor={id:string;role:string;department:string|null};
 const statusKey=(value:string)=>value.trim().toLowerCase();
 const cancelled=(value:string)=>["cancelled","canceled"].includes(statusKey(value));
 /** The browser and server use the same field policy; row access is checked separately. */
-export function canEditMockField(actor:Actor,assignments:MockAssignment[],field:MockField):boolean {
+export function canEditMockField(actor:Actor,assignments:MockAssignment[],field:MockField,recordAccess?:"admin"|"edit"|"view"|"none"):boolean {
  if(field==="id")return false;
- if(actor.role==="admin")return true;
+ if(actor.role==="admin"||recordAccess==="admin")return true;
  // Match by user ID. Department is metadata and may drift after profile edits.
  const own=assignments.find(a=>a.userId===actor.id);
- if(!own||own.permission==="view")return false;
- // Explicit row editors can update identity and workflow fields, regardless of department.
- if(own.permission==="edit")return true;
- // Legacy assignments retain the original department-specific restrictions.
+ const explicit=own?.permission;
+ // Explicit per-row permission takes precedence.
+ if(explicit==="view")return false;
+ if(explicit==="edit")return true;
+ // Whole-sheet grant (admin "Share whole sheet") allows full edits.
+ if(recordAccess==="edit")return true;
+ if(recordAccess==="view")return false;
+ if(!own)return false;
+ // Legacy assignment (no explicit permission) retains original department-specific restrictions.
  if(["name","email","phone","course","month"].includes(field))return false;
  if(actor.department!=="HR"&&actor.department!=="Backend")return false;
  if(["callingDate","message","callingStatus","callingRemark","whatsappStatus","emailSent"].includes(field))return actor.department==="Backend";
@@ -26,23 +31,26 @@ export function canEditMockField(actor:Actor,assignments:MockAssignment[],field:
 /** Mask private department notes before parsing or serializing candidate records.
  * An explicitly shared record is returned in full so the recipient can see the
  * details they were given. */
-export function maskMockCells(actor:Actor,cells:string[],assignments:MockAssignment[]=[]):string[]{
+export function maskMockCells(actor:Actor,cells:string[],assignments:MockAssignment[]=[],recordAccess?:"admin"|"edit"|"view"|"none"):string[]{
  const result=[...cells];
- if(actor.role==="admin")return result;
- // Match by user ID so a shared record remains visible even if department metadata changed.
+ if(actor.role==="admin"||recordAccess==="admin")return result;
+ // Whole-sheet or explicit per-row share: show full record.
+ if(recordAccess==="edit"||recordAccess==="view")return result;
  if(assignments.some(a=>a.userId===actor.id&&a.permission))return result;
  if(actor.department!=="Backend")for(const index of [6,7,8,9,17])if(index<result.length)result[index]="";
  if(actor.department!=="HR")for(const index of [14,15,16])result[index]="";
  return result;
 }
-export function mockWorkflowError(actor:Actor,assignments:MockAssignment[],beforeStatus:string,afterStatus:string,changes:MockField[],reason:string):string|null{
-  if(changes.some(field=>!canEditMockField(actor,assignments,field)))return "You do not have permission to edit this field.";
+export function mockWorkflowError(actor:Actor,assignments:MockAssignment[],beforeStatus:string,afterStatus:string,changes:MockField[],reason:string,recordAccess?:"admin"|"edit"|"view"|"none"):string|null{
+  if(changes.some(field=>!canEditMockField(actor,assignments,field,recordAccess)))return "You do not have permission to edit this field.";
   if(actor.role==="admin")return null;
+  // Whole-sheet editor (no explicit per-row restriction) can save without legacy outcome gating.
+  const assigned=assignments.find(a=>a.userId===actor.id);
+  const explicitEdit=assigned?.permission==="edit";
+  if(!explicitEdit&&recordAccess==="edit")return null;
   const protectedFields=changes.filter(field=>["status","cancellationReason","feedback","cvReceived"].includes(field));
   if(!protectedFields.length)return null;
-  const assigned=assignments.find(a=>a.userId===actor.id);
   if(!assigned)return "Assign this candidate to your account before updating interview outcomes.";
-  const explicitEdit=assigned.permission==="edit";
   const hr=actor.department==="HR";
   const backend=actor.department==="Backend";
   if(!explicitEdit){

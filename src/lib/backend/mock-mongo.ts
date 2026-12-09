@@ -100,8 +100,8 @@ function serializeRows(docs:Doc[],profile:SessionUser,sheetAccess:"admin"|"edit"
    if(access==="none")return [];
    // Match by user ID; department metadata can drift after profile changes.
    const assignments:MockAssignment[]=(doc.assignments??[]).filter(a=>profile.role==="admin"||a.userId===profile.id);
-   const visibleCells=maskMockCells(profile,padMockCells(doc.cells),assignments);
-   return parseMockSheet(dataset,[headers,visibleCells]).records.map(record=>({...record,editableFields:record.editableFields.filter(field=>canEditMockField(profile,assignments,field)),recordId:doc._id,version:doc.version,rowNumber:Number(doc.serial)+1,sourceVersion:"",assignments,recordAccess:access}));
+   const visibleCells=maskMockCells(profile,padMockCells(doc.cells),assignments,access);
+   return parseMockSheet(dataset,[headers,visibleCells]).records.map(record=>({...record,editableFields:record.editableFields.filter(field=>canEditMockField(profile,assignments,field,access)),recordId:doc._id,version:doc.version,rowNumber:Number(doc.serial)+1,sourceVersion:"",assignments,recordAccess:access}));
  });
  return {access:sheetAccess,records,summary:summarizeMockRecords(records),generatedAt:new Date().toISOString()};
 }
@@ -136,19 +136,19 @@ async function getEditableCandidate(profile:SessionUser,recordId:string,version:
  const access=mockCandidateAccess(profile,doc?.assignments??[],sheetAccess);
  if(!doc||(access!=="admin"&&access!=="edit"))throw new AppError("Forbidden: Candidate edit access required",403);
  if(doc.version!==version)throw new AppError("Record changed; refresh before editing",409);
- return {col,doc};
+ return {col,doc,access};
 }
 export const updateMongoMockField=createServerFn({method:"POST"}).middleware([requireAuth,requireSameOrigin]).validator(z.object({recordId:z.string().regex(/^Sheet9:[1-9][0-9]{0,8}$/),version:z.number().int().positive(),field:z.string().max(40),value:z.string().max(2000)})).handler(withSecurity(async ({context,data}:{context:Context;data:{recordId:string;version:number;field:string;value:string}})=>{
  const profile=await requireSessionProfile(context);
  if(!Object.prototype.hasOwnProperty.call({name:1,phone:1,email:1,course:1,month:1,callingDate:1,message:1,callingStatus:1,callingRemark:1,date:1,timeSlot:1,status:1,cancellationReason:1,feedback:1,cvReceived:1,score:1,emailSent:1},data.field))throw new AppError("Field is not editable",400);
  const column=resolveMockColumn(headers,data.field as MockField);
  if(column<1)throw new AppError("Field is not editable",400);
- const {col,doc}=await getEditableCandidate(profile,data.recordId,data.version);
+ const {col,doc,access}=await getEditableCandidate(profile,data.recordId,data.version);
  if(isMockTrackingField(data.field)&&!validMockTrackingUpdate(data.value))throw new AppError("Select Yes or Not yet",400);
  if(data.field==="callingStatus"&&!validMockCallingStatus(data.value))throw new AppError("Select a valid calling status",400);
  const cells=padMockCells(doc.cells);cells[column]=data.field==="callingStatus"?normalizeMockCallingStatus(data.value):/^(na|n\/a)$/i.test(data.value.trim())?"":data.value.trim();
 
- const workflowError=mockWorkflowError(profile,doc.assignments??[],doc.cells[12]??"",cells[12]??"",[data.field as MockField],cells[13]??"");
+ const workflowError=mockWorkflowError(profile,doc.assignments??[],doc.cells[12]??"",cells[12]??"",[data.field as MockField],cells[13]??"",access);
  if(workflowError)throw new AppError(workflowError,403);
  if(!parseMockSheet(dataset,[headers,cells]).records.length)throw new AppError("Keep at least one candidate identity field",400);
  const result=await col.updateOne({_id:doc._id,version:doc.version},{$set:{cells,updatedAt:new Date(),updatedBy:profile.id},$inc:{version:1}});
@@ -163,7 +163,7 @@ export const updateMongoMockRecord=createServerFn({method:"POST"}).middleware([r
  changes:z.array(z.object({field:z.enum(editableFields),value:z.string().max(2000)})).min(1).max(17)
 })).handler(withSecurity(async ({context,data}:{context:Context;data:{recordId:string;version:number;changes:{field:typeof editableFields[number];value:string}[]}})=>{
  const profile=await requireSessionProfile(context);
- const {col,doc}=await getEditableCandidate(profile,data.recordId,data.version);
+ const {col,doc,access}=await getEditableCandidate(profile,data.recordId,data.version);
  const cells=padMockCells(doc.cells);
  const seen=new Set<string>();
  for(const change of data.changes){
@@ -175,8 +175,7 @@ export const updateMongoMockRecord=createServerFn({method:"POST"}).middleware([r
    if(index<1)throw new AppError("Invalid editable column",400);
    cells[index]=change.field==="callingStatus"?normalizeMockCallingStatus(change.value):/^(na|n\/a)$/i.test(change.value.trim())?"":change.value.trim();
  }
-
- const workflowError=mockWorkflowError(profile,doc.assignments??[],doc.cells[12]??"",cells[12]??"",[...seen] as MockField[],cells[13]??"");
+ const workflowError=mockWorkflowError(profile,doc.assignments??[],doc.cells[12]??"",cells[12]??"",[...seen] as MockField[],cells[13]??"",access);
  if(workflowError)throw new AppError(workflowError,403);
  if(!parseMockSheet(dataset,[headers,cells]).records.length)throw new AppError("Keep at least one candidate identity field",400);
  const result=await col.updateOne({_id:doc._id,version:doc.version},{$set:{cells,updatedAt:new Date(),updatedBy:profile.id},$inc:{version:1}});
