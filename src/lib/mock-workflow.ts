@@ -10,7 +10,8 @@ const cancelled=(value:string)=>["cancelled","canceled"].includes(statusKey(valu
 export function canEditMockField(actor:Actor,assignments:MockAssignment[],field:MockField):boolean {
  if(field==="id")return false;
  if(actor.role==="admin")return true;
- const own=assignments.find(a=>a.userId===actor.id&&a.department===actor.department);
+ // Match by user ID. Department is metadata and may drift after profile edits.
+ const own=assignments.find(a=>a.userId===actor.id);
  if(!own||own.permission==="view")return false;
  // Explicit row editors can update identity and workflow fields, regardless of department.
  if(own.permission==="edit")return true;
@@ -28,7 +29,8 @@ export function canEditMockField(actor:Actor,assignments:MockAssignment[],field:
 export function maskMockCells(actor:Actor,cells:string[],assignments:MockAssignment[]=[]):string[]{
  const result=[...cells];
  if(actor.role==="admin")return result;
- if(assignments.some(a=>a.userId===actor.id&&a.department===actor.department&&a.permission))return result;
+ // Match by user ID so a shared record remains visible even if department metadata changed.
+ if(assignments.some(a=>a.userId===actor.id&&a.permission))return result;
  if(actor.department!=="Backend")for(const index of [6,7,8,9,17])if(index<result.length)result[index]="";
  if(actor.department!=="HR")for(const index of [14,15,16])result[index]="";
  return result;
@@ -38,7 +40,7 @@ export function mockWorkflowError(actor:Actor,assignments:MockAssignment[],befor
   if(actor.role==="admin")return null;
   const protectedFields=changes.filter(field=>["status","cancellationReason","feedback","cvReceived"].includes(field));
   if(!protectedFields.length)return null;
-  const assigned=assignments.find(a=>a.userId===actor.id&&a.department===actor.department);
+  const assigned=assignments.find(a=>a.userId===actor.id);
   if(!assigned)return "Assign this candidate to your account before updating interview outcomes.";
   const explicitEdit=assigned.permission==="edit";
   const hr=actor.department==="HR";
@@ -91,14 +93,16 @@ export function mergeMockAssignments(
   });
 }
 
-/** Explicit row grants are independent of sheet grants. A legacy assignment
- * can appear in the inbox only while its recipient already has sheet access. */
+/** Whole-sheet grants (from admin "Share whole sheet") give access to all rows.
+ * Explicit per-row permission takes precedence when set; otherwise whole-sheet grant applies. */
 export function mockCandidateAccess(actor:Actor & {active?:boolean},assignments:MockAssignment[],sheetAccess:"admin"|"edit"|"view"|"none",_sharedOnly=false):"admin"|"edit"|"view"|"none"{
   if(actor.active===false)return "none";
   if(actor.role==="admin")return "admin";
-  const assignment=assignments.find(a=>a.userId===actor.id&&a.department===actor.department);
+  // Match by user ID; department is not a stable authorization key.
+  const assignment=assignments.find(a=>a.userId===actor.id);
   const permission=assignment?.permission;
   if(permission==="view"||permission==="edit")return permission;
-  if(!assignment)return "none"; // Never let a blanket grant expose another candidate.
-  return sheetAccess==="edit"||sheetAccess==="view"?sheetAccess:"none";
+  // Whole-sheet grant gives access to every row.
+  if(sheetAccess==="edit"||sheetAccess==="view")return sheetAccess;
+  return "none";
 }

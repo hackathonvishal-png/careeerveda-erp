@@ -98,7 +98,8 @@ function serializeRows(docs:Doc[],profile:SessionUser,sheetAccess:"admin"|"edit"
  const records=docs.sort((a,b)=>Number(a.serial)-Number(b.serial)).flatMap(doc=>{
    const access=mockCandidateAccess(profile,doc.assignments??[],sheetAccess,sharedOnly);
    if(access==="none")return [];
-   const assignments:MockAssignment[]=(doc.assignments??[]).filter(a=>profile.role==="admin"||a.userId===profile.id&&a.department===profile.department);
+   // Match by user ID; department metadata can drift after profile changes.
+   const assignments:MockAssignment[]=(doc.assignments??[]).filter(a=>profile.role==="admin"||a.userId===profile.id);
    const visibleCells=maskMockCells(profile,padMockCells(doc.cells),assignments);
    return parseMockSheet(dataset,[headers,visibleCells]).records.map(record=>({...record,editableFields:record.editableFields.filter(field=>canEditMockField(profile,assignments,field)),recordId:doc._id,version:doc.version,rowNumber:Number(doc.serial)+1,sourceVersion:"",assignments,recordAccess:access}));
  });
@@ -107,7 +108,8 @@ function serializeRows(docs:Doc[],profile:SessionUser,sheetAccess:"admin"|"edit"
 export const listMongoMockRows=createServerFn({method:"GET"}).middleware([requireAuth]).handler(withSecurity(async ({context}:{context:Context})=>{
  const profile=await requireSessionProfile(context);
  const access=await mockSheetAccess(profile);
- const filter=profile.role==="admin"?{}:{assignments:{$elemMatch:{userId:profile.id,department:profile.department,...(access==="view"||access==="edit"?{}:{permission:{$in:["view","edit"]}})}}};
+ // Whole-sheet grant gives access to all rows; otherwise only explicitly shared rows.
+ const filter=profile.role==="admin"||access==="edit"||access==="view"?{}:{assignments:{$elemMatch:{userId:profile.id,permission:{$in:["view","edit"]}}}};
  const docs=await (await collection()).find(filter).sort({_id:1}).limit(5001).toArray();
  if(docs.length>5000)throw new AppError("Dataset exceeds dashboard limit; server pagination required",400);
  const contactIndex=await loadStudentContactIndex();
@@ -118,16 +120,20 @@ export const listSharedMockCandidates=createServerFn({method:"GET"}).middleware(
  if(!profile.active)throw new AppError("Forbidden",403);
  const sheetAccess=await mockSheetAccess(profile);
  const hasSheet=sheetAccess==="admin"||sheetAccess==="edit"||sheetAccess==="view";
- const recipient=hasSheet?{userId:profile.id,department:profile.department}:{userId:profile.id,department:profile.department,permission:{$in:["view","edit"]}};
- const docs=await (await collection()).find({assignments:{$elemMatch:recipient}}).sort({_id:1}).limit(5001).toArray();
+ // Whole-sheet grant shows all rows; otherwise only rows explicitly shared with this user.
+ const filter=hasSheet?{}:{assignments:{$elemMatch:{userId:profile.id,permission:{$in:["view","edit"]}}}};
+ const docs=await (await collection()).find(filter).sort({_id:1}).limit(5001).toArray();
  if(docs.length>5000)throw new AppError("Shared dataset exceeds dashboard limit",400);
  const contactIndex=await loadStudentContactIndex();
  return serializeRows(withStudentEmails(docs,contactIndex),profile,sheetAccess,true);
 }));
 async function getEditableCandidate(profile:SessionUser,recordId:string,version:number){
  const col=await collection();
- const doc=await col.findOne({_id:recordId,...(profile.role==="admin"?{}:{assignments:{$elemMatch:{userId:profile.id,department:profile.department}}})});
- const access=mockCandidateAccess(profile,doc?.assignments??[],await mockSheetAccess(profile));
+ const sheetAccess=await mockSheetAccess(profile);
+ const hasSheet=sheetAccess==="admin"||sheetAccess==="edit"||sheetAccess==="view";
+ // Whole-sheet grant can access any row; otherwise require an explicit assignment.
+ const doc=await col.findOne({_id:recordId,...(profile.role==="admin"||hasSheet?{}:{assignments:{$elemMatch:{userId:profile.id}}})});
+ const access=mockCandidateAccess(profile,doc?.assignments??[],sheetAccess);
  if(!doc||(access!=="admin"&&access!=="edit"))throw new AppError("Forbidden: Candidate edit access required",403);
  if(doc.version!==version)throw new AppError("Record changed; refresh before editing",409);
  return {col,doc};

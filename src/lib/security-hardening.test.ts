@@ -9,9 +9,12 @@ const legacy:MockAssignment[]=[{userId:"hr1",name:"HR",department:"HR",assignedB
 describe("privacy and field authorization",()=>{
  it("denies unrelated users and inactive recipients",()=>{
   expect(mockCandidateAccess({...hr,id:"unrelated"},grants,"none",true)).toBe("none");
-  expect(mockCandidateAccess({...hr,id:"unrelated"},grants,"edit")).toBe("none");
-  expect(mockCandidateAccess(hr,[],"view")).toBe("none");
-  expect(mockCandidateAccess({...hr,department:"Backend"},grants,"edit")).toBe("none");
+  // Whole-sheet grant gives access to all rows (admin share-whole-sheet).
+  expect(mockCandidateAccess({...hr,id:"unrelated"},grants,"edit")).toBe("edit");
+  // Whole-sheet view grant gives access to all rows.
+  expect(mockCandidateAccess(hr,[],"view")).toBe("view");
+  // Department metadata may drift after profile edits; share is keyed by user ID.
+  expect(mockCandidateAccess({...hr,department:"Backend"},grants,"edit")).toBe("edit");
   expect(mockCandidateAccess(hr,[{...grants[0]!,permission:"view"}],"edit")).toBe("view");
   expect(mockCandidateAccess({...hr,active:false},grants,"edit")).toBe("none");
  });

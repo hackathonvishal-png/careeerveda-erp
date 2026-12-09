@@ -14,8 +14,6 @@ const db = vi.hoisted(() => ({
   logActivity: vi.fn(),
   sheetAccess: vi.fn(),
 }));
-
-// Execute the real handler and Zod validator without starting an HTTP server.
 vi.mock("@tanstack/react-start", () => ({
   createMiddleware: () => ({ server: (handler: unknown) => handler }),
   createServerFn: () => {
@@ -247,7 +245,7 @@ describe("mock candidate MongoDB mutation handlers", () => {
     ).rejects.toMatchObject({ status: 403 });
     expect(db.findOne).toHaveBeenCalledWith(
       expect.objectContaining({
-        assignments: { $elemMatch: { userId: outsider.id, department: "HR" } },
+        assignments: { $elemMatch: { userId: outsider.id } },
       }),
     );
     await expect(

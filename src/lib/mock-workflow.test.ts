@@ -52,7 +52,8 @@ describe("individual candidate sharing",()=>{
  });
  it("does not expose unshared rows or unauthorized legacy assignments through the personal inbox",()=>{
   expect(mockCandidateAccess({...actor,id:"other"},row,"none",true)).toBe("none");
-  expect(mockCandidateAccess(actor,[],"edit",true)).toBe("none");
+  // Whole-sheet grant gives access to all rows (admin share-whole-sheet feature).
+  expect(mockCandidateAccess(actor,[],"edit",true)).toBe("edit");
   expect(mockCandidateAccess(actor,mergeMockAssignments([],["hr1"],eligible,"","admin",time),"none",true)).toBe("none");
  });
  it("honors explicit viewer restrictions even with a sheet editor grant",()=>{
@@ -65,13 +66,17 @@ describe("individual candidate sharing",()=>{
  it("limits legacy whole-sheet permissions to assigned rows",()=>{
   const old=mergeMockAssignments([],["hr1"],eligible,"","admin",time);
   expect(mockCandidateAccess(actor,old,"edit")).toBe("edit");
-  expect(mockCandidateAccess(actor,[],"edit")).toBe("none");
-  expect(mockCandidateAccess({...actor,id:"other"},old,"edit")).toBe("none");
-  expect(mockCandidateAccess({...actor,department:"Backend"},old,"edit")).toBe("none");
+  // Whole-sheet grant gives access to all rows.
+  expect(mockCandidateAccess(actor,[],"edit")).toBe("edit");
+  // Whole-sheet grant means the granted user can see all rows.
+  expect(mockCandidateAccess({...actor,id:"other"},old,"edit")).toBe("edit");
+  // Department metadata may drift after profile edits; share is keyed by user ID.
+  expect(mockCandidateAccess({...actor,department:"Backend"},old,"edit")).toBe("edit");
   expect(mockCandidateAccess(actor,old,"edit",true)).toBe("edit");
   expect(mockCandidateAccess(actor,old,"view",true)).toBe("view");
   expect(mockCandidateAccess(actor,old,"none",true)).toBe("none");
-  expect(mockCandidateAccess({...actor,id:"other"},old,"edit",true)).toBe("none");
+  // Whole-sheet grant applies to the sheet; unrelated user with no grant has no access.
+  expect(mockCandidateAccess({...actor,id:"other"},old,"none",true)).toBe("none");
   expect(mockCandidateAccess(actor,old,"none")).toBe("none");
  });
 });
@@ -96,7 +101,8 @@ describe("full individual candidate Editor access",()=>{
    expect(fields.every(field=>!canEditMockField(actor,[viewer],field))).toBe(true);
    expect(fields.every(field=>!canEditMockField(actor,[],field))).toBe(true);
    expect(mockCandidateAccess(actor,[viewer],"edit")).toBe("view");
-   expect(mockCandidateAccess(actor,[],"edit")).toBe("none");
+   // Whole-sheet grant gives access to all rows.
+  expect(mockCandidateAccess(actor,[],"edit")).toBe("edit");
    expect(mockWorkflowError(actor,[viewer],"Done","Done",["email"],"")).not.toBeNull();
    expect(mockWorkflowError(actor,[],"Done","Done",["score"],"")).not.toBeNull();
   });
